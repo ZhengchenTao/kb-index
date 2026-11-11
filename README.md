@@ -323,3 +323,63 @@ with `PYTHONPATH=. python tests/test_chunker.py --update` and say so in the comm
 ## License
 
 MIT
+
+### nas-auth protected HTTP MCP (experimental)
+
+`kb-index-nas-auth-mcp` is a separate, authenticated HTTP entry point. It does not
+modify or publish the database. Configure the issuer, audience, JWKS URL,
+public resource URL, authorization-server URL, and one allowed subject explicitly;
+HTTPS is required. The subject must be the exact `sub` issued by nas-auth for the
+intended person, verified from the authorization service rather than guessed from
+a display name. Missing, empty, or invalid subject configuration fails at startup.
+Register the resource and grant **`read:kb-index`** in the authorization server
+before connecting. The resource URL must have path `/mcp`. Configuration and
+permissions are managed separately from this repository.
+
+```sh
+kb-index-nas-auth-mcp --db /path/to/index.db \
+  --issuer https://auth.example --audience kb-index \
+  --jwks-url https://auth.example/jwks \
+  --resource-url https://kb.example/mcp \
+  --authorization-server https://auth.example \
+  --allowed-subject '<NAS_AUTH_USER_SUB>'
+```
+
+The default listener is `127.0.0.1:47292`. Use a trusted HTTPS reverse proxy and
+restrict direct access to the listener. This grants access to **all** content in
+the supplied index; repo and domain arguments are filters, not access controls.
+Use a separately curated index if clients must have narrower visibility. Token
+verification requires RS256, `typ=at+jwt`, issuer, audience, the exact configured
+subject, expiry and `read:kb-index`. Another administrator with a valid token is
+rejected unless its `sub` is the one configured here. The public discovery documents describe the configured resource.
+
+Remote `grep` accepts literal text, not regex, including at least three consecutive
+letters or digits. Requests, result counts and concurrent requests are bounded;
+there is a process-wide limit of 60 authenticated requests per minute. Each tool
+call, including waiting for the single query slot, has a 30-second deadline. It
+runs in a dedicated child process that is terminated and reaped on timeout; this
+avoids accumulating threads stuck in embedding or database operations. Loading
+the index for every call trades latency and CPU for that isolation. Complete
+serialized tool results are limited to 48 KiB, and the complete HTTP MCP response
+body to 128 KiB. `read_doc` keeps its original call signature and adds optional
+`offset`, `max_chars` and `snapshot`: use the returned `next_offset` and `snapshot`
+to retrieve subsequent pages. Offsets count Unicode characters in the reassembled
+document. An oversized document body is shortened to fit; metadata is never silently
+truncated and an oversized metadata-only response is rejected. Passing the snapshot
+on later pages prevents combining different atomic index versions; start over if
+the index changes. Other oversized tool results are rejected.
+
+JWKS retrieval, including waiting for the authentication lock, has an 8-second
+deadline. A timed-out fetch is terminated and reaped, and authentication fails
+closed. Failed refreshes are retried after the existing 30-second backoff. Query
+embeddings use one network request with a 10-second socket timeout and a
+1 MiB response limit, and send query text to the embedding provider configured in
+the database. The command disables process and HTTP access logging because query
+arguments and upstream errors may be sensitive. Reverse proxies must also avoid
+logging request bodies, authorization headers, and sensitive query data.
+
+The service checks for atomic index replacement and reloads it; if replacement
+occurs during a request, it retries once. These protections assume a single
+process and atomic replacement of the published database, not in-place mutation.
+A deployed multi-worker setup needs shared rate limiting and separate validation.
+Do not expose the existing `kb-index-mcp --http` endpoint: it has no authentication.

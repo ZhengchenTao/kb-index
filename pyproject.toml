@@ -26,10 +26,11 @@ dependencies = [
     "numpy>=1.26",
     "pyyaml>=6",
     "mcp>=2,<3",
+    "PyJWT[crypto]>=2.8,<3",
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
+test = ["pytest>=8", "httpx>=0.27,<1"]
 
 [project.urls]
 Homepage = "https://github.com/ZhengchenTao/kb-index"
@@ -39,6 +40,7 @@ Issues = "https://github.com/ZhengchenTao/kb-index/issues"
 [project.scripts]
 idx = "kbindex.cli:main"
 kb-index-mcp = "kbindex.mcp_server:main"
+kb-index-nas-auth-mcp = "kbindex.nas_auth_mcp:main"
 
 [tool.setuptools]
 packages = ["kbindex"]
