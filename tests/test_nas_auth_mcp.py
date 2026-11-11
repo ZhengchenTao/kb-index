@@ -66,7 +66,14 @@ def test_discovery_and_mcp_auth(built, auth):
         request = {"jsonrpc":"2.0", "id":1, "method":"tools/list", "params":{}}
         response = client.post("/mcp", headers=headers, json=request)
         assert response.status_code == 200, response.text
-        assert {x["name"] for x in response.json()["result"]["tools"]} == {"search", "grep", "neighbors", "read_doc"}
+        tools = {x["name"]: x for x in response.json()["result"]["tools"]}
+        assert set(tools) == {"search", "grep", "neighbors", "read_doc"}
+        for tool in tools.values():
+            annotations = tool["annotations"]
+            assert annotations["readOnlyHint"] is True
+            assert annotations["destructiveHint"] is False
+            assert annotations["idempotentHint"] is True
+            assert annotations.get("openWorldHint") is not False
         request = {"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"search", "arguments":{"query":"restore the latest dump"}}}
         response = client.post("/mcp", headers=headers, json=request)
         assert response.status_code == 200

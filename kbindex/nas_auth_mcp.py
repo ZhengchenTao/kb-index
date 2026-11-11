@@ -20,6 +20,7 @@ import anyio
 import jwt
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
 from starlette.responses import JSONResponse, Response
 
 from .search import Searcher
@@ -345,15 +346,16 @@ def build_server(path):
         st.close()
     index = Index(path)
     server = MCPServer("kb-index", instructions="Read-only knowledge base search. Search results may contain sensitive content.")
+    read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
 
-    @server.tool(description="Hybrid search. Query length <= 512, k <= 20.")
+    @server.tool(description="Hybrid search. Query length <= 512, k <= 20.", annotations=read_only)
     def search(query: str, k: int = 5, repos: list[str] | None = None, domains: list[str] | None = None, expand: bool = False) -> str:
         _input(query, "query", 512)
         if not 1 <= k <= 20:
             raise ValueError("invalid k")
         return index.call("search", query, k=k, repos=_filters(repos), domains=_filters(domains), expand=expand)
 
-    @server.tool(description="Case-insensitive literal text search, at least 3 characters; no regex.")
+    @server.tool(description="Case-insensitive literal text search, at least 3 characters; no regex.", annotations=read_only)
     def grep(pattern: str, k: int = 20, repos: list[str] | None = None, domains: list[str] | None = None) -> str:
         _input(pattern, "pattern", 128, 3)
         if not re.search(r"[^\W_]{3}", pattern, re.UNICODE):
@@ -363,11 +365,11 @@ def build_server(path):
         # Searcher uses regex; escaping prevents pathological regex execution.
         return index.call("grep", re.escape(pattern), k=k, repos=_filters(repos), domains=_filters(domains))
 
-    @server.tool(description="Find links and related documents for an indexed path.")
+    @server.tool(description="Find links and related documents for an indexed path.", annotations=read_only)
     def neighbors(path: str, repo: str | None = None) -> str:
         return index.call("neighbors", _input(path, "path", 512), _input(repo, "repo", 128) if repo is not None else None)
 
-    @server.tool(description="Read a document page. Continue with next_offset and snapshot; offsets count Unicode characters.")
+    @server.tool(description="Read a document page. Continue with next_offset and snapshot; offsets count Unicode characters.", annotations=read_only)
     def read_doc(path: str, repo: str | None = None, offset: int = 0, max_chars: int = 40000,
                  snapshot: str | None = None) -> str:
         if not 0 <= offset <= 9_007_199_254_740_991 or not 1 <= max_chars <= 40000:
