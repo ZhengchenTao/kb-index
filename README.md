@@ -109,7 +109,7 @@ database.
 | `neighbors(path, repo?)` | the full link graph of one document | links out / in (each with `status`), semantically similar documents |
 | `read_doc(path, repo?)` | reading a document from a repository that is not checked out locally | the document reassembled from chunks (not verbatim), with its rule |
 
-Tools return locations, not whole documents; agents are told to open the real file when they have it.
+`search` and `grep` locate relevant passages. `read_doc` returns text reconstructed from indexed chunks, with a 40,000-character limit and a `truncated` flag. Read the original file when the repository is available locally.
 
 ## Configuration
 
