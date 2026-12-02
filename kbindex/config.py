@@ -43,6 +43,7 @@ class Source:
     url: str = ""                  # canonical clone URL; returned to clients that do not have the repo locally
     clone_hint: str = ""           # free-text hint for clients that do not have the repo locally (e.g. not a git repo)
     ref: str = "HEAD"              # git sources only
+    refresh_links: bool = False   # resolve unchanged documents' links against the current readable paths
 
     def domain_of(self, rel: str) -> str:
         best = ""

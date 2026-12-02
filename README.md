@@ -276,6 +276,7 @@ What changes the index, and what it costs:
 |---|---|
 | `rule`, `url`, `clone_hint`, `client.*`, `.indexignore`, `threshold` | meta only: one publish of a small delta |
 | `domain` / `domains` | chunks rewritten on the next `idx rebuild --repo R`, vectors reused from the cache (free) |
+| `refresh_links: true` on a source | next index run re-resolves its document links against its readable paths, including links from unchanged files |
 | removing a source | nothing until `idx rebuild --repo R` (each `idx index` reminds you); then a delta without that repo |
 | `chunk.min` / `max` / `preamble_label`, chunker code | new chunk texts: re-embedding (paid) and large deltas |
 | `model`, `dim`, `provider`, `document_prefix` | everything re-embedded: `idx rebuild --purge-cache`, then recalibrate |

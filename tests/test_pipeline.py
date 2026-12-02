@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
+from contextlib import closing
 
 import numpy as np
 import pytest
@@ -43,6 +44,71 @@ def test_index_and_publish(built):
 
 def test_second_run_does_not_publish(built, capsys):
     assert run_cli("--config", str(built["config"]), "--db", str(built["work"]), "index") == 0
+    assert "unchanged vs published index.db, not published" in capsys.readouterr().out
+
+
+def test_refresh_links_for_one_source_without_rewriting_chunks(corpus, tmp_path, capsys):
+    notes = corpus / "docs" / "notes"
+    handbook = corpus / "docs" / "handbook"
+    source = "links.md"
+    (notes / source).write_text(
+        "Link fixture: [[old]], [[ignored]], [[kept]], [[kept]], and [[moved]].\n", encoding="utf-8",
+    )
+    (handbook / source).write_text("Team link fixture references [[team-old]].\n", encoding="utf-8")
+    for name in ("old.md", "ignored.md", "kept.md"):
+        (notes / name).write_text("A test document with enough text to be indexed.\n", encoding="utf-8")
+    for name in ("old.md", "team-old.md"):
+        (handbook / name).write_text("A team document with enough text to be indexed.\n", encoding="utf-8")
+
+    config = corpus / "sources.example.yaml"
+    work = tmp_path / "out" / "work.db"
+    published = work.with_name("index.db")
+    args = ("--config", str(config), "--db", str(work), "index")
+
+    def outgoing(repo):
+        result = Searcher(published).neighbors(source, repo=repo)
+        return {item["path"]: item["n"] for item in result["links_out"]}
+
+    assert run_cli(*args) == 0
+    assert outgoing("notes") == {"old.md": 1, "ignored.md": 1, "kept.md": 1}
+    (notes / "old.md").rename(notes / "moved.md")
+    (handbook / "team-old.md").unlink()
+    with (corpus / ".indexignore.example").open("a", encoding="utf-8") as rules:
+        rules.write("\nnotes/ignored.md\n")
+    assert run_cli(*args) == 0
+    assert outgoing("notes") == {"old.md": 1, "ignored.md": 1, "kept.md": 1}
+    assert outgoing("handbook") == {"team-old.md": 1}
+
+    def chunks():
+        with closing(sqlite3.connect(published)) as db:
+            return db.execute("select * from chunks order by id").fetchall()
+
+    before = chunks()
+    client = work.with_name("client.db")
+    shutil.copyfile(published, client)
+    yaml = config.read_text(encoding="utf-8")
+    config.write_text(yaml.replace("- repo: notes\n", "- repo: notes\n    refresh_links: true\n"), encoding="utf-8")
+    capsys.readouterr()
+    assert run_cli(*args, "--repo", "notes") == 0
+    assert '"embedded": 0' in capsys.readouterr().out
+    assert chunks() == before
+    assert outgoing("notes") == {"kept.md": 1, "moved.md": 1}
+    assert outgoing("handbook") == {"team-old.md": 1}
+    reader = Searcher(published)
+    assert not reader.read_doc("old.md", repo="notes")["found"]
+    assert reader.read_doc("old.md", repo="handbook")["found"]
+    hit = reader.search("Link fixture", repos=["notes"], k=1)["hits"][0]
+    assert hit["path"] == source
+    assert hit["links"]["out"] == 2
+    assert set(hit["links"]["out_top"]) == {"kept.md", "moved.md"}
+    manifest = json.loads(work.with_name("index.manifest.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == 3
+    with closing(sqlite3.connect(client)) as old:
+        D.apply_delta(old, work.parent / "deltas" / "3.db.gz")
+        with closing(sqlite3.connect(published)) as new:
+            assert D.content_sig(old) == D.content_sig(new)
+
+    assert run_cli(*args, "--repo", "notes") == 0
     assert "unchanged vs published index.db, not published" in capsys.readouterr().out
 
 

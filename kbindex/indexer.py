@@ -36,6 +36,34 @@ class RunReport:
     elapsed: float = 0.0
 
 
+def _link_targets(resolver: Resolver, path: str, text: str) -> list[str]:
+    targets = (resolver.resolve(raw, path) for raw in extract_raw_links(text))
+    return list(dict.fromkeys(target for target in targets if target and target != path))
+
+
+def _refresh_links(store: Store, repo: str) -> None:
+    chunks = store.db.execute("select id, path, text from chunks where repo=?", (repo,)).fetchall()
+    resolver = Resolver(list({row["path"] for row in chunks}))
+    wanted = {
+        (row["id"], row["path"], target)
+        for row in chunks
+        for target in _link_targets(resolver, row["path"], row["text"])
+    }
+    have = {
+        tuple(row) for row in store.db.execute(
+            "select from_chunk, from_path, to_path from edges where from_repo=? and kind='link'", (repo,)
+        )
+    }
+    store.db.executemany(
+        "delete from edges where from_repo=? and from_chunk=? and from_path=? and to_path=? and kind='link'",
+        ((repo, *edge) for edge in have - wanted),
+    )
+    store.db.executemany(
+        "insert into edges(from_repo, from_chunk, from_path, to_path, kind) values(?,?,?,?,'link')",
+        ((repo, *edge) for edge in sorted(wanted - have)),
+    )
+
+
 def plan_source(cfg: Config, ignore: IgnoreRules, store: Store, src: Source, force: bool = False):
     """Return (pending, deletes, skipped count, ignored count, head)."""
     reader = open_source(src)
@@ -70,14 +98,7 @@ def plan_source(cfg: Config, ignore: IgnoreRules, store: Store, src: Source, for
             log(f"  ! read failed {src.repo}/{e.rel}: {ex}")
             continue
         chunks = split_file(content, e.rel, cfg.min_chunk, cfg.max_chunk, cfg.preamble_label)
-        links: list[tuple[int, str]] = []
-        seen: set[tuple[int, str]] = set()
-        for c in chunks:
-            for raw in extract_raw_links(c.text):
-                to = resolver.resolve(raw, e.rel)
-                if to and to != e.rel and (c.ord, to) not in seen:
-                    seen.add((c.ord, to))
-                    links.append((c.ord, to))
+        links = [(c.ord, target) for c in chunks for target in _link_targets(resolver, e.rel, c.text)]
         pending.append(Pending(src, e, chunks, links))
     return pending, deletes, skipped, ignored, head
 
@@ -130,6 +151,7 @@ def run(cfg: Config, ignore: IgnoreRules, store: Store, repos: list[str] | None 
     for r in rep.stale:
         log(f"! {r}: in the database but not in the config; remove it with: idx rebuild --repo {r}")
     all_pending: list[Pending] = []
+    refresh_repos: list[str] = []
     for src in cfg.sources:
         if repos and src.repo not in repos:
             continue
@@ -151,6 +173,8 @@ def run(cfg: Config, ignore: IgnoreRules, store: Store, repos: list[str] | None 
         store.set_meta(f"rule:{src.repo}", src.rule or "")
         store.set_meta(f"url:{src.repo}", src.url or "")
         all_pending.extend(pending)
+        if src.refresh_links:
+            refresh_repos.append(src.repo)
     if dry_run:
         rep.elapsed = time.time() - t0
         return rep
@@ -180,6 +204,8 @@ def run(cfg: Config, ignore: IgnoreRules, store: Store, repos: list[str] | None 
     for p in all_pending:
         store.insert_file_chunks(p.src.repo, p.src.domain_of, p.entry.rel, p.entry.hash, p.entry.mtime,
                                  p.entry.size, p.chunks, have, p.links)
+    for repo in refresh_repos:
+        _refresh_links(store, repo)
     store.set_meta("model", cfg.model)
     store.set_meta("dim", str(cfg.dim))
     store.set_meta("threshold", str(cfg.threshold))

@@ -138,6 +138,8 @@ idx apply-delta --db FILE DELTA.db.gz ...
 `idx index` 只在客户端读得到的东西真的变了（chunk、向量、规则、URL、阈值、排除规则、客户端设置）时才发布，
 否则打印 `unchanged vs published index.db, not published`。每次发布都是一个新版本、所有客户端都要拉，空跑不能产生版本。
 
+给某个源设置 `refresh_links: true` 后，下次索引会按该源当前可读路径重新解析关联，包括正文未改动的文档。
+
 从 `sources.yaml` 撤掉一个源不会删它的数据（写错名字、临时注释掉一个源都不该把库清掉）。清理之前它的 chunk 照样能搜到、
 `rule` / `url` 照样出现在每次回答里，所以每次 `idx index` 都会打印 `stale source: R is in the database but not in the config ...
 Remove it with: idx rebuild --repo R`。这条 `rebuild` 删掉该仓的 chunk、files 和逐仓 meta（`head:` / `rule:` / `url:` / `hint:`）
