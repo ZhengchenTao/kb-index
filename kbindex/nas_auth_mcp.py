@@ -31,7 +31,8 @@ MAX_BODY = 32768
 MAX_TOOL_RESULT = 48 * 1024
 MAX_HTTP_RESPONSE = 128 * 1024
 TOOL_DEADLINE = 30.0
-AUTH_DEADLINE = 8.0
+AUTH_DEADLINE = 3.0
+JWKS_RETRY_AFTER = 30
 
 
 def https_url(value: str) -> bool:
@@ -68,6 +69,10 @@ class Config:
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+class SigningKeysUnavailable(Exception):
+    """The request could not obtain a usable set of signing keys."""
 
 
 class Verifier:
@@ -138,22 +143,28 @@ class Verifier:
                 return False
             until = time.monotonic() + self.deadline
             if not self.lock.acquire(timeout=max(0.0, until - time.monotonic())):
-                return False
+                raise SigningKeysUnavailable
             try:
                 now = time.monotonic()
                 if not self.keys or now - self.loaded > 300 or kid not in self.keys:
-                    if now - self.last_attempt >= 30:
+                    if now - self.last_attempt >= JWKS_RETRY_AFTER:
                         self.last_attempt = now
                         remaining = until - time.monotonic()
                         if remaining <= 0:
-                            return False
-                        keys = self._fetch(remaining)
+                            raise SigningKeysUnavailable
+                        try:
+                            keys = self._fetch(remaining)
+                        except (OSError, ValueError, TypeError, KeyError, AttributeError, jwt.PyJWTError):
+                            if kid not in self.keys or time.monotonic() - self.loaded > 300:
+                                raise SigningKeysUnavailable from None
+                            keys = None
                         if time.monotonic() >= until:
-                            return False
-                        self.keys = keys
-                        self.loaded = time.monotonic()
-                if time.monotonic() - self.loaded > 300:
-                    return False
+                            raise SigningKeysUnavailable
+                        if keys is not None:
+                            self.keys = keys
+                            self.loaded = time.monotonic()
+                if not self.keys or time.monotonic() - self.loaded > 300:
+                    raise SigningKeysUnavailable
                 key = self.keys.get(kid)
             finally:
                 self.lock.release()
@@ -169,6 +180,8 @@ class Verifier:
             scope = claims.get("scope", "")
             scp = claims.get("scp", "")
             return time.monotonic() < until and any(SCOPE in x.split() for x in (scope, scp) if isinstance(x, str))
+        except SigningKeysUnavailable:
+            raise
         except Exception:
             return False
 
@@ -411,8 +424,8 @@ class App:
         if path != "/mcp":
             await Response(status_code=404)(scope, receive, send)
             return
-        if scope["method"] != "POST":
-            await Response(status_code=405, headers={"Allow": "POST"})(scope, receive, send)
+        if scope["method"] not in ("POST", "DELETE"):
+            await Response(status_code=405, headers={"Allow": "POST, DELETE", "Cache-Control": "no-store"})(scope, receive, send)
             return
         try:
             self.slots.acquire_nowait()
@@ -430,8 +443,18 @@ class App:
                         token = ""
                 except (ValueError, UnicodeError):
                     token = ""
-            if not token or not await anyio.to_thread.run_sync(self.verifier.verify, token):
-                await Response(status_code=401, headers={"WWW-Authenticate": f'Bearer resource_metadata="{self.config.metadata_url}"'})(scope, receive, send)
+            try:
+                valid_token = token and await anyio.to_thread.run_sync(self.verifier.verify, token)
+            except SigningKeysUnavailable:
+                await rpc_error(503, -32603, "Authorization service temporarily unavailable",
+                                {"Retry-After": str(JWKS_RETRY_AFTER)})(scope, receive, send)
+                return
+            if not valid_token:
+                challenge = f'Bearer resource_metadata="{self.config.metadata_url}", scope="{SCOPE}"'
+                if token:
+                    challenge += ', error="invalid_token"'
+                await rpc_error(401, -32000, "A valid bearer access token is required",
+                                {"WWW-Authenticate": challenge})(scope, receive, send)
                 return
             with self.rate_lock:
                 now = time.monotonic()
@@ -441,6 +464,12 @@ class App:
                 allowed = self.rate_count <= 60
             if not allowed:
                 await Response(status_code=429, headers={"Retry-After": "60"})(scope, receive, send)
+                return
+            if scope["method"] == "DELETE":
+                if any(key.lower() == b"mcp-session-id" for key, _ in headers):
+                    await rpc_error(404, -32001, "Session not found")(scope, receive, send)
+                else:
+                    await Response(status_code=204, headers={"Cache-Control": "no-store"})(scope, receive, send)
                 return
             body = bytearray()
             try:
@@ -498,6 +527,11 @@ class App:
             await self.mcp(scope, replay, bounded_send)
         finally:
             self.slots.release()
+
+
+def rpc_error(status, code, message, headers=None):
+    return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": code, "message": message}},
+                        status_code=status, headers={"Cache-Control": "no-store", **(headers or {})})
 
 
 def main():

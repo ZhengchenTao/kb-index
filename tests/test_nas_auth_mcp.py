@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import json
 import os
 import time
@@ -10,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.testclient import TestClient
 
-from kbindex.nas_auth_mcp import App, Config, Index, _IndexReader, SCOPE, Verifier, build_server
+from kbindex.nas_auth_mcp import App, Config, Index, _IndexReader, SCOPE, SigningKeysUnavailable, Verifier, build_server
 
 
 @pytest.fixture
@@ -43,7 +44,8 @@ def test_auth_fail_closed(auth):
     assert not verify.verify("garbage")
     verify.loaded = time.monotonic() - 301
     verify._fetch = lambda timeout: (_ for _ in ()).throw(OSError("secret upstream response"))
-    assert not verify.verify(token())
+    with pytest.raises(SigningKeysUnavailable):
+        verify.verify(token())
 
 
 def test_config_requires_https():
@@ -59,10 +61,19 @@ def test_discovery_and_mcp_auth(built, auth):
         assert meta.json()["resource"] == cfg.resource_url
         denied = client.post("/mcp", json={})
         assert denied.status_code == 401 and cfg.metadata_url in denied.headers["www-authenticate"]
+        assert denied.json()["error"]["code"] == -32000
         assert client.post("/mcp", headers={"Authorization": "Bearer " + token(scope="wrong")}, json={}).status_code == 401
         other_admin = token(sub="other-admin", role="admin")
         assert client.post("/mcp", headers={"Authorization": "Bearer " + other_admin}, json={}).status_code == 401
         headers = {"Authorization": "Bearer " + token(), "Accept": "application/json, text/event-stream"}
+        get = client.get("/mcp", headers={"Accept-Encoding": "gzip"})
+        assert get.status_code == 405 and get.headers["allow"] == "POST, DELETE" and not get.content
+        initialized = client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}})
+        assert initialized.status_code == 200 and "mcp-session-id" not in initialized.headers
+        headers["MCP-Protocol-Version"] = initialized.json()["result"]["protocolVersion"]
+        ready = client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+        assert ready.status_code == 202 and not ready.content
         request = {"jsonrpc":"2.0", "id":1, "method":"tools/list", "params":{}}
         response = client.post("/mcp", headers=headers, json=request)
         assert response.status_code == 200, response.text
@@ -79,6 +90,8 @@ def test_discovery_and_mcp_auth(built, auth):
         assert response.status_code == 200
         assert json.loads(response.json()["result"]["content"][0]["text"])["found"]
         assert client.post("/mcp", headers=headers, content=b"x"*32769).status_code == 413
+        assert client.delete("/mcp", headers=headers).status_code == 204
+        assert client.delete("/mcp", headers={**headers, "Mcp-Session-Id": "unknown"}).status_code == 404
 
 
 def test_bounded_tools_and_no_query_logs(built, caplog):
@@ -104,7 +117,7 @@ def test_atomic_index_replacement_seen(built, tmp_path):
     import sqlite3
     new = tmp_path / "replacement.db"
     shutil.copyfile(built["index"], new)
-    with sqlite3.connect(new) as db:
+    with closing(sqlite3.connect(new)) as db, db:
         db.execute("update chunks set text=? where repo=? and path=?", ("NEW_INDEX_VERSION", "handbook", "deploy.md"))
     os.replace(new, built["index"])
     after = json.loads(index.call("read_doc", "deploy.md", "handbook"))
@@ -157,7 +170,7 @@ def test_change_during_call_retries(built, tmp_path):
     old_read = old_searcher.read_doc
     replacement = tmp_path / "next.db"
     shutil.copyfile(built["index"], replacement)
-    with sqlite3.connect(replacement) as db:
+    with closing(sqlite3.connect(replacement)) as db, db:
         db.execute("update chunks set text=? where repo=? and path=?", ("NEW_ON_RETRY", "handbook", "deploy.md"))
     def replace_during_call(*args, **kwargs):
         result = old_read(*args, **kwargs)
@@ -360,7 +373,8 @@ def test_jwks_drip_fails_closed_reaps_worker_and_recovers(built, tmp_path, monke
                 t0 = time.monotonic()
                 denied = client.post("/mcp", headers=headers, json=query)
                 assert started.is_set(), "mock JWKS server was not reached"
-                assert denied.status_code == 401
+                assert denied.status_code == 503 and denied.headers["retry-after"] == "30"
+                assert denied.json()["error"]["code"] == -32603
                 assert time.monotonic() - t0 < 4
                 assert all(p.poll() is not None for p in children)
             assert len(children) == 2
@@ -384,7 +398,8 @@ def test_auth_lock_wait_has_deadline(auth, monkeypatch):
     verify.lock.acquire()
     try:
         started = time.monotonic()
-        assert not verify.verify(token())
+        with pytest.raises(SigningKeysUnavailable):
+            verify.verify(token())
         assert 0.15 <= time.monotonic() - started < 1.5
     finally:
         verify.lock.release()

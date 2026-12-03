@@ -326,6 +326,12 @@ MIT
 
 ### nas-auth protected HTTP MCP (experimental)
 
+The authenticated endpoint uses stateless Streamable HTTP with JSON responses.
+GET returns an empty `405` with `Allow: POST, DELETE`. Initialization and the
+tool list require a valid bearer token. The initialized notification returns
+an empty `202`. JWKS lookup and lock wait share a three-second deadline and
+return `503` with `Retry-After` when usable keys are unavailable.
+
 `kb-index-nas-auth-mcp` is a separate, authenticated HTTP entry point. It does not
 modify or publish the database. Configure the issuer, audience, JWKS URL,
 public resource URL, authorization-server URL, and one allowed subject explicitly;
