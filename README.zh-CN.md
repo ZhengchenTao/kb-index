@@ -98,6 +98,10 @@ url = "http://127.0.0.1:47291/mcp"
 
 `search` 和 `grep` 用于定位相关段落。`read_doc` 返回索引分块重组的正文，上限 40,000 字符，并用 `truncated` 标记是否截断。本地有仓时读原文件。
 
+索引中的 YAML frontmatter 含 `updated` 时，`search`、`grep` 和 `read_doc` 都会返回该字段。
+`search` 对 `logs/` 目录下或 `type: log` 的文档将 RRF 融合分数乘以 0.85，
+其余 `type: fact`、`type: guide`、`type: index` 的文档乘以 1.2。
+
 ## 配置
 
 索引器读 `sources.yaml`（`--config` > `$KB_CONFIG` > `./sources.yaml`）。客户端从不读它：它们需要的东西都写在

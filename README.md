@@ -111,6 +111,10 @@ database.
 
 `search` and `grep` locate relevant passages. `read_doc` returns text reconstructed from indexed chunks, with a 40,000-character limit and a `truncated` flag. Read the original file when the repository is available locally.
 
+`search`, `grep`, and `read_doc` include `updated` when the indexed YAML frontmatter provides it.
+`search` scales fused RRF scores by 0.85 for documents in a `logs/` directory or with `type: log`, and
+by 1.2 for other documents with `type: fact`, `type: guide`, or `type: index`.
+
 ## Configuration
 
 The indexer reads `sources.yaml` (`--config` > `$KB_CONFIG` > `./sources.yaml`). Clients never read it:
