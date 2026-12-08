@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import os
+from threading import Event
 import time
 
 import jwt
@@ -131,6 +133,47 @@ def test_rate_limit(built, auth):
     with TestClient(app) as client:
         response = client.post("/mcp", headers={"Authorization": "Bearer " + token()}, json={})
         assert response.status_code == 429
+        assert response.headers["Retry-After"] == "60"
+
+
+def test_grep_burst_accepts_ten_requests(built, auth):
+    cfg, verify, token, _ = auth
+    app = App(cfg, build_server(str(built["index"])), verify)
+    mcp = app.mcp
+    arrived = 0
+    filled = Event()
+    release = Event()
+
+    async def hold_until_full(scope, receive, send):
+        nonlocal arrived
+        if scope["type"] == "http":
+            arrived += 1
+            if arrived == 10:
+                filled.set()
+            await asyncio.to_thread(release.wait, 10)
+        await mcp(scope, receive, send)
+
+    app.mcp = hold_until_full
+    headers = {"Authorization": "Bearer " + token(), "Accept": "application/json, text/event-stream",
+               "MCP-Protocol-Version": "2025-11-25"}
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=10) as pool:
+        def grep(request_id):
+            return client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": request_id,
+                "method": "tools/call", "params": {"name": "grep", "arguments": {"pattern": "8081"}}})
+
+        requests = [pool.submit(grep, request_id) for request_id in range(10)]
+        try:
+            assert filled.wait(5)
+            excess = grep(10)
+            assert excess.status_code == 429
+            assert excess.headers["Retry-After"] == "1"
+        finally:
+            release.set()
+
+        for request in requests:
+            response = request.result(timeout=35)
+            assert response.status_code == 200
+            assert json.loads(response.json()["result"]["content"][0]["text"])["matches"]
 
 
 def test_embedding_is_bounded(monkeypatch):

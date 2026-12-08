@@ -360,8 +360,8 @@ subject, expiry and `read:kb-index`. Another administrator with a valid token is
 rejected unless its `sub` is the one configured here. The public discovery documents describe the configured resource.
 
 Remote `grep` accepts literal text, not regex, including at least three consecutive
-letters or digits. Requests, result counts and concurrent requests are bounded;
-there is a process-wide limit of 60 authenticated requests per minute. Each tool
+letters or digits. The server accepts up to 10 in-flight MCP requests and 60
+authenticated requests per minute, process-wide. Each tool
 call, including waiting for the single query slot, has a 30-second deadline. It
 runs in a dedicated child process that is terminated and reaped on timeout; this
 avoids accumulating threads stuck in embedding or database operations. Loading

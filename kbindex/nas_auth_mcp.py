@@ -407,7 +407,7 @@ class App:
         self.config = config
         self.verifier = verifier or Verifier(config)
         self.mcp = server.streamable_http_app(stateless_http=True, json_response=True, host="0.0.0.0")
-        self.slots = anyio.Semaphore(4)
+        self.slots = anyio.Semaphore(10)
         self.rate_lock = threading.Lock()
         self.rate_window = time.monotonic()
         self.rate_count = 0
