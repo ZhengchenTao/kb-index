@@ -110,6 +110,22 @@ def test_bounded_tools_and_no_query_logs(built, caplog):
     assert secret not in caplog.text
 
 
+def test_text_only_grep_preserves_results_without_loading_vectors_or_graph(built, monkeypatch):
+    from kbindex import search
+
+    path = str(built["index"])
+    expected = json.loads(_IndexReader(path).call("grep", "8081"))
+    assert expected["matches"]
+
+    def unexpected_load(*args, **kwargs):
+        raise AssertionError("grep loaded snapshot-wide search data")
+
+    monkeypatch.setattr(search, "blob_to_vec", unexpected_load)
+    monkeypatch.setattr(search.Searcher, "graph", unexpected_load)
+    monkeypatch.setattr(search.Searcher, "doc_status", unexpected_load)
+    assert json.loads(_IndexReader(path, load_vectors=False).call("grep", "8081")) == expected
+
+
 def test_atomic_index_replacement_seen(built, tmp_path):
     index = Index(str(built["index"]))
     before = json.loads(index.call("read_doc", "deploy.md", "handbook"))

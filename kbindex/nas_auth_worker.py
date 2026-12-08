@@ -42,11 +42,13 @@ def main():
         if len(raw) > MAX_BODY:
             raise ValueError("request too large")
         request = json.loads(raw)
-        if request["operation"] not in ("search", "grep", "neighbors", "read_doc"):
+        operation = request["operation"]
+        if operation not in ("search", "grep", "neighbors", "read_doc"):
             raise ValueError("invalid operation")
-        raw_result = _IndexReader(request["path"]).call(request["operation"], *request["args"], **request["kwargs"])
+        reader = _IndexReader(request["path"], load_vectors=operation != "grep")
+        raw_result = reader.call(operation, *request["args"], **request["kwargs"])
         try:
-            result = serialize_result(json.loads(raw_result), request["operation"])
+            result = serialize_result(json.loads(raw_result), operation)
             reply = {"value": result}
         except ValueError:
             reply = {"error": "response too large"}

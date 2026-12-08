@@ -247,14 +247,15 @@ class StaleSnapshotError(RuntimeError):
 
 class _IndexReader:
     """Read an index and reject a result if the published DB changed mid-call."""
-    def __init__(self, path):
+    def __init__(self, path, *, load_vectors=True):
         self.path = path
+        self.load_vectors = load_vectors
         self.lock = threading.Lock()
         self.identity = None
         self.searcher = None
 
     def _new_searcher(self):
-        searcher = Searcher(self.path)
+        searcher = Searcher(self.path, load_vectors=self.load_vectors)
         searcher._embedder = BoundedEmbedder(searcher.meta)
         return searcher
 

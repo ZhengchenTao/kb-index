@@ -116,9 +116,10 @@ class Hit:
 class Searcher:
     """Read-only. Keeps the vector matrix in memory and reloads it when the db file changes."""
 
-    def __init__(self, db_path: str | os.PathLike, embedder=None):
+    def __init__(self, db_path: str | os.PathLike, embedder=None, *, load_vectors: bool = True):
         self.db_path = str(db_path)
         self._embedder = embedder
+        self._load_vectors = load_vectors
         self._loaded_mtime = -1.0
         self._lock = threading.Lock()
         self._vec: tuple[np.ndarray, np.ndarray] = (np.zeros(0, dtype=np.int64), np.zeros((0, 1), dtype=np.float32))
@@ -151,7 +152,8 @@ class Searcher:
             try:
                 db = st.db
                 meta = {r[0]: r[1] for r in db.execute("select key, value from meta")}
-                rows = db.execute("select id, vector from chunks where vector is not null").fetchall()
+                rows = (db.execute("select id, vector from chunks where vector is not null").fetchall()
+                        if self._load_vectors else [])
             finally:
                 st.close()
             if rows:
@@ -209,6 +211,12 @@ class Searcher:
             links["out_top"] = [p for p, _ in sorted(outs.items(), key=lambda x: -x[1])[:top]]
         if links:
             d["links"] = links
+        d.update(self._annotate_status(path, heading, self.doc_status(db).get((repo, path))))
+        return d
+
+    @staticmethod
+    def _annotate_status(path: str, heading: str, frontmatter_status: str | None) -> dict:
+        d: dict = {}
         reasons: list[str] = []
         parts = path.split("/")
         for seg in parts[:-1]:
@@ -225,10 +233,27 @@ class Searcher:
         if reasons:
             d["status"] = "archived"
             d["status_reason"] = "; ".join(reasons)
-        fs = self.doc_status(db).get((repo, path))
-        if fs and fs != "active":
-            d["doc_status"] = fs
+        if frontmatter_status and frontmatter_status != "active":
+            d["doc_status"] = frontmatter_status
         return d
+
+    def _annotate_grep(self, db: sqlite3.Connection, repo: str, path: str, heading: str) -> dict:
+        if self._load_vectors:
+            annotations = self.annotate(db, repo, path, heading, top=0)
+            links_in = annotations.pop("links", {}).get("in", 0)
+        else:
+            # A short-lived text worker only needs annotations for the files it returns.
+            links_in = db.execute(
+                "select count(distinct from_path) from edges where from_repo=? and to_path=?",
+                (repo, path)).fetchone()[0]
+            doc = db.execute(
+                "select substr(text, 1, 600) from chunks where repo=? and path=? and ord=0",
+                (repo, path)).fetchone()
+            match = _FRONTMATTER_STATUS.search(doc[0]) if doc else None
+            annotations = self._annotate_status(path, heading, match[1].lower() if match else None)
+        if links_in:
+            annotations["links_in"] = links_in
+        return annotations
 
     def _open(self) -> Store:
         """One read-only connection per call; the caller closes it in finally."""
@@ -494,12 +519,12 @@ class Searcher:
             try:
                 rows = db.execute(
                     f"select c.id, c.repo, c.domain, c.path, c.heading, c.text from chunks_fts f join chunks c on c.id=f.rowid "
-                    f"where chunks_fts match ?{where} limit 2000", ['"' + lit.replace('"', '""') + '"', *args]).fetchall()
+                    f"where chunks_fts match ?{where} limit 2000", ['"' + lit.replace('"', '""') + '"', *args])
             except sqlite3.OperationalError:
                 rows = None
         if rows is None:
             rows = db.execute(
-                f"select id, repo, domain, path, heading, text from chunks where 1=1{where}", args).fetchall()
+                f"select id, repo, domain, path, heading, text from chunks where 1=1{where}", args)
         out = []
         for r in rows:
             for ln in r["text"].split("\n"):
@@ -507,12 +532,7 @@ class Searcher:
                     m = {"repo": r["repo"], "domain": r["domain"], "path": r["path"], "heading": r["heading"],
                          "line": ln.strip()[:300], "chunk_id": r["id"]}
                     # grep returns ~20 hits: only status and the inbound link count, no path lists (saves tokens)
-                    a = self.annotate(db, r["repo"], r["path"], r["heading"], top=0)
-                    if "links" in a and "in" in a["links"]:
-                        m["links_in"] = a["links"]["in"]
-                    for key in ("status", "status_reason", "doc_status"):
-                        if key in a:
-                            m[key] = a[key]
+                    m.update(self._annotate_grep(db, r["repo"], r["path"], r["heading"]))
                     out.append(m)
                     break
             if len(out) >= k:
