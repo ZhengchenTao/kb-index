@@ -18,9 +18,6 @@ from urllib.parse import urlsplit
 
 import anyio
 import jwt
-from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
 from starlette.responses import JSONResponse, Response
 
 from .search import Searcher
@@ -296,15 +293,17 @@ class _IndexReader:
 
 
 class Index:
-    """Run one query at a time in a killable child; queueing counts against its deadline."""
+    """Run queries in bounded, killable children; queueing counts against each deadline."""
     def __init__(self, path, deadline=TOOL_DEADLINE):
         self.path = str(path)
         self.deadline = deadline
         self.lock = threading.Lock()
+        self.grep_slots = threading.BoundedSemaphore(3)
 
     def call(self, operation, *args, **kwargs):
         until = time.monotonic() + self.deadline
-        if not self.lock.acquire(timeout=max(0.0, until - time.monotonic())):
+        slot = self.grep_slots if operation == "grep" else self.lock
+        if not slot.acquire(timeout=max(0.0, until - time.monotonic())):
             raise RuntimeError("query deadline exceeded")
         process = None
         try:
@@ -347,10 +346,15 @@ class Index:
             if process is not None and process.poll() is None:
                 process.kill()
                 process.communicate()
-            self.lock.release()
+            slot.release()
 
 
 def build_server(path):
+    # The subprocess only reads the index and does not need to import the MCP SDK.
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.types import ToolAnnotations
+
     # Open only the SQLite schema here; vector loading and every tool call happen in the bounded child.
     from .store import Store
     st = Store(path, readonly=True)

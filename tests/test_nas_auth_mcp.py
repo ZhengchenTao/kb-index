@@ -335,20 +335,24 @@ def test_deadline_kills_dripping_embedding_process_and_slot_recovers(built, monk
         server_thread.join(timeout=2)
 
 
-def test_waiting_for_index_slot_counts_toward_deadline(built, monkeypatch):
+@pytest.mark.parametrize(("operation", "capacity"), [("read_doc", 1), ("grep", 3)])
+def test_waiting_for_index_slot_counts_toward_deadline(built, monkeypatch, operation, capacity):
     import kbindex.nas_auth_mcp as module
     index = Index(str(built["index"]), deadline=0.2)
     def forbidden_spawn(*args, **kwargs):
         raise AssertionError("must not spawn a worker while the slot is occupied")
     monkeypatch.setattr(module.subprocess, "Popen", forbidden_spawn)
-    index.lock.acquire()
+    slots = index.grep_slots if operation == "grep" else index.lock
+    for _ in range(capacity):
+        assert slots.acquire(blocking=False)
     try:
         t0 = time.monotonic()
         with pytest.raises(RuntimeError, match="deadline"):
-            index.call("read_doc", "deploy.md", "handbook")
+            index.call(operation, "deploy.md", "handbook")
         assert 0.15 <= time.monotonic() - t0 < 1.5
     finally:
-        index.lock.release()
+        for _ in range(capacity):
+            slots.release()
 
 
 def test_jwks_drip_fails_closed_reaps_worker_and_recovers(built, tmp_path, monkeypatch):

@@ -361,9 +361,10 @@ rejected unless its `sub` is the one configured here. The public discovery docum
 
 Remote `grep` accepts literal text, not regex, including at least three consecutive
 letters or digits. The server accepts up to 10 in-flight MCP requests and 60
-authenticated requests per minute, process-wide. Each tool
-call, including waiting for the single query slot, has a 30-second deadline. It
-runs in a dedicated child process that is terminated and reaped on timeout.
+authenticated requests per minute, process-wide. Three worker slots serve grep,
+and a separate single slot serves the other query tools. Each tool call has a
+30-second deadline including queueing. The server terminates and reaps its child
+process on timeout.
 Remote grep streams text matches from SQLite and reads annotations for the
 returned files. It skips loading the vector matrix. Complete
 serialized tool results are limited to 48 KiB, and the complete HTTP MCP response
