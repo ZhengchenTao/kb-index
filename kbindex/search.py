@@ -14,7 +14,7 @@ Thread safety (the HTTP server runs synchronous tools in a thread pool, several 
     replaced while a connection is open, so the vectors loaded for this call and the db file are always the
     same version (no "new db + old vector ids" mismatch).
   - _ensure is double-checked under a lock and reloads once; ids and V are swapped atomically as one tuple.
-  - the lazy graph / doc_status / agents_paths caches are harmless to compute twice and take no lock; the
+  - the lazy graph / doc_metadata / agents_paths caches are harmless to compute twice and take no lock; the
     embedding HTTP call is outside the lock, so a slow query never queues other sessions.
 
 Client settings come from meta (written by the indexer from the `client:` section of the config):
@@ -35,8 +35,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .embed import from_meta
+from .chunker import FRONTMATTER, FRONTMATTER_FIELD
 from .config import DEFAULT_PREAMBLE
+from .embed import from_meta
 from .store import Store, blob_to_vec
 
 _TOKEN_SPLIT = re.compile(r"[\s,，。、；;：:？?！!（）()【】\[\]「」《》\"'`]+")
@@ -51,7 +52,17 @@ _ARCHIVE_FILE = re.compile(r"(已废弃|废弃|旧版|过时|已回滚|已作废
 _SECTION_MARK = re.compile(
     r"(?:^|(?<=[^一-鿿\w]))(已废弃|已作废|已退役|已下线|已停用|已回滚|旧版|旧方案|历史方案|不再使用|归档备查|deprecated|superseded|retired|obsolete)"
     r"(?:$|(?=[^一-鿿\w]))|(已废弃|已作废|已退役|已下线|已停用)(?=[，,。）)：:]|$)")
-_FRONTMATTER_STATUS = re.compile(r"(?m)^status\s*:\s*([A-Za-z_\-]+)\s*$")
+_FRONTMATTER_OPEN = re.compile(r"\A\ufeff?---[ \t]*\r?\n")
+_FRONTMATTER_SCALAR = re.compile(r"""(?:"([^"]+)"|'([^']+)'|([^"'#]+?))(?:[ \t]+#.*)?""")
+_CURATED_TYPES = {"fact", "guide", "index"}
+
+
+def _ranking_weight(path: str, doc_type: str | None) -> float:
+    if doc_type == "log" or "logs" in path.split("/")[:-1]:
+        return 0.85
+    if doc_type in _CURATED_TYPES:
+        return 1.2
+    return 1.0
 
 
 def workspace_root(meta: dict | None = None) -> str | None:
@@ -97,7 +108,7 @@ class Hit:
     bm25: bool = False
     prev_id: int | None = None
     next_id: int | None = None
-    extra: dict | None = None   # relation annotations (links / status), see Searcher.annotate
+    extra: dict | None = None   # links, status and frontmatter annotations, see Searcher.annotate
 
     def to_dict(self) -> dict:
         d = {
@@ -126,7 +137,7 @@ class Searcher:
         self.meta: dict[str, str] = {}
         self._agents: dict[str, set] | None = None   # repo -> instruction file paths; invalidated with the db
         self._graph = None
-        self._docstat = None
+        self._docmeta: dict[tuple[str, str], dict[str, str]] | None = None
         self._ensure()
 
     @property
@@ -165,7 +176,7 @@ class Searcher:
             self._vec = vec
             self._agents = None
             self._graph = None
-            self._docstat = None
+            self._docmeta = None
             self._loaded_mtime = m
 
     # ---------------------------------------------------------------- relations
@@ -181,16 +192,36 @@ class Searcher:
             self._graph = (out, inc)
         return self._graph
 
-    def doc_status(self, db: sqlite3.Connection) -> dict[tuple[str, str], str]:
-        """`status:` from YAML frontmatter (e.g. active / draft / implemented)."""
-        if self._docstat is None:
-            m: dict[tuple[str, str], str] = {}
-            for r in db.execute("select repo, path, substr(text, 1, 600) t from chunks where ord=0"):
-                mm = _FRONTMATTER_STATUS.search(r[2])
-                if mm:
-                    m[(r[0], r[1])] = mm.group(1).lower()
-            self._docstat = m
-        return self._docstat
+    def doc_metadata(self, db: sqlite3.Connection) -> dict[tuple[str, str], dict[str, str]]:
+        """Read simple top-level scalars from indexed Markdown preambles."""
+        if self._docmeta is None:
+            metadata = {}
+            rows = db.execute("select repo, path, text from chunks where ord=0 and depth=0 "
+                              "and (text like '---%' or text like '\ufeff---%')")
+            for repo, path, text in rows:
+                fields = self._read_frontmatter(db, repo, path, text)
+                if fields:
+                    metadata[(repo, path)] = fields
+            self._docmeta = metadata
+        return self._docmeta
+
+    @staticmethod
+    def _read_frontmatter(db: sqlite3.Connection, repo: str, path: str, text: str) -> dict[str, str]:
+        block = FRONTMATTER.match(text)
+        if not block and _FRONTMATTER_OPEN.match(text):
+            # Older indexes may split a long YAML block across preamble chunks.
+            tail = db.execute("select text from chunks where repo=? and path=? and ord>0 "
+                              "and depth=0 order by ord", (repo, path))
+            block = FRONTMATTER.match("\n".join([text, *(r[0] for r in tail)]))
+        fields = {}
+        if block:
+            for key, raw in FRONTMATTER_FIELD.findall(block[1]):
+                scalar = _FRONTMATTER_SCALAR.fullmatch(raw.strip())
+                if scalar:
+                    value = next(g for g in scalar.groups() if g is not None).strip()
+                    if value:
+                        fields[key] = value if key == "updated" else value.lower()
+        return fields
 
     def annotate(self, db: sqlite3.Connection, repo: str, path: str, heading: str = "", top: int = 3) -> dict:
         """Relation annotations for one hit: links (who links here / where it links to) + status (archived).
@@ -211,7 +242,7 @@ class Searcher:
             links["out_top"] = [p for p, _ in sorted(outs.items(), key=lambda x: -x[1])[:top]]
         if links:
             d["links"] = links
-        d.update(self._annotate_status(path, heading, self.doc_status(db).get((repo, path))))
+        d.update(self._annotate_status(path, heading, self.doc_metadata(db).get((repo, path), {}).get("status")))
         return d
 
     @staticmethod
@@ -241,16 +272,20 @@ class Searcher:
         if self._load_vectors:
             annotations = self.annotate(db, repo, path, heading, top=0)
             links_in = annotations.pop("links", {}).get("in", 0)
+            updated = self.doc_metadata(db).get((repo, path), {}).get("updated")
         else:
             # A short-lived text worker only needs annotations for the files it returns.
             links_in = db.execute(
                 "select count(distinct from_path) from edges where from_repo=? and to_path=?",
                 (repo, path)).fetchone()[0]
             doc = db.execute(
-                "select substr(text, 1, 600) from chunks where repo=? and path=? and ord=0",
+                "select text from chunks where repo=? and path=? and ord=0 and depth=0",
                 (repo, path)).fetchone()
-            match = _FRONTMATTER_STATUS.search(doc[0]) if doc else None
-            annotations = self._annotate_status(path, heading, match[1].lower() if match else None)
+            fields = self._read_frontmatter(db, repo, path, doc[0]) if doc else {}
+            updated = fields.get("updated")
+            annotations = self._annotate_status(path, heading, fields.get("status"))
+        if updated:
+            annotations["updated"] = updated
         if links_in:
             annotations["links_in"] = links_in
         return annotations
@@ -465,6 +500,11 @@ class Searcher:
             fused[cid] = fused.get(cid, 0.0) + 1.0 / (K + rank)
         vs = dict(vec)
         bms = {cid for cid, _ in bm}
+        metadata = self.doc_metadata(db)
+        candidates = db.execute(
+            f"select id, repo, path from chunks where id in ({','.join('?' * len(fused))})", tuple(fused))
+        for cid, repo, path in candidates:
+            fused[cid] *= _ranking_weight(path, metadata.get((repo, path), {}).get("type"))
         top = sorted(fused.items(), key=lambda x: -x[1])[:k]
         hits: list[Hit] = []
         seen_paths: set[tuple[str, str]] = set()
@@ -481,14 +521,15 @@ class Searcher:
                         if rr:
                             parts.append(rr["text"])
                 text = "\n…\n".join(parts)
-            hits.append(Hit(cid, r["repo"], r["domain"], r["path"], r["heading"], self._snippet(text, 600 if expand else 280),
-                            sc, vs.get(cid), cid in bms, r["prev_id"], r["next_id"],
-                            self.annotate(db, r["repo"], r["path"], r["heading"])))
-            # several hits in one document: only the first carries links, later ones keep status (saves tokens)
             key = (r["repo"], r["path"])
-            if key in seen_paths and hits[-1].extra:
-                hits[-1].extra.pop("links", None)
+            extra = self.annotate(db, *key, r["heading"])
+            extra.update(self._updated_field(db, *key))
+            # Only the first hit in a document carries links to save tokens.
+            if key in seen_paths:
+                extra.pop("links", None)
             seen_paths.add(key)
+            hits.append(Hit(cid, r["repo"], r["domain"], r["path"], r["heading"], self._snippet(text, 600 if expand else 280),
+                            sc, vs.get(cid), cid in bms, r["prev_id"], r["next_id"], extra))
         rules = self.rules()
         notes = {h.repo: rules[h.repo] for h in hits if h.repo in rules}
         return {"found": True, "query": query, "hits": [h.to_dict() for h in hits], "threshold": self.threshold,
@@ -531,7 +572,7 @@ class Searcher:
                 if rx.search(ln):
                     m = {"repo": r["repo"], "domain": r["domain"], "path": r["path"], "heading": r["heading"],
                          "line": ln.strip()[:300], "chunk_id": r["id"]}
-                    # grep returns ~20 hits: only status and the inbound link count, no path lists (saves tokens)
+                    # Keep document metadata and the inbound link count without the link paths.
                     m.update(self._annotate_grep(db, r["repo"], r["path"], r["heading"]))
                     out.append(m)
                     break
@@ -612,6 +653,10 @@ class Searcher:
                 "agents_chain": self.agents_chain(db, repo, path)}
 
     # ---------------------------------------------------------------- read_doc
+    def _updated_field(self, db: sqlite3.Connection, repo: str, path: str) -> dict[str, str]:
+        updated = self.doc_metadata(db).get((repo, path), {}).get("updated")
+        return {"updated": updated} if updated else {}
+
     def read_doc(self, path: str, repo: str | None = None, max_chars: int = 40000) -> dict:
         st = self._open()
         try:
@@ -647,6 +692,7 @@ class Searcher:
                 "rule": rules.get(repo, ""), "repo_info": self.repo_info([repo])[repo],
                 "agents_chain": self.agents_chain(db, repo, path),
                 "indexed_at": f["indexed_at"] if f else None,
+                **self._updated_field(db, repo, path),
                 "note": "Reassembled from the index (very short fragments are dropped), not the verbatim file; "
                         "read the local checkout when you have it.",
                 "text": body[:max_chars], "truncated": truncated}

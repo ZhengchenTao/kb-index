@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from .config import DEFAULT_PREAMBLE
 
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)")
+FRONTMATTER = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)(?:^(?:---|\.\.\.)[ \t]*(?:\r?\n|\Z))", re.M | re.S)
+FRONTMATTER_FIELD = re.compile(r"^(status|type|updated)[ \t]*:[ \t]*([^\r\n]*)", re.M)
 
 
 @dataclass
@@ -75,6 +77,16 @@ def split_markdown(content: str, rel: str, min_len: int = 30, max_len: int = 120
     buf: list[str] = []
     infence = False
     started = False
+    frontmatter = FRONTMATTER.match(content)
+    metadata = ""
+    if frontmatter and FRONTMATTER_FIELD.search(frontmatter[1]):
+        # Keep Markdown headings and fences from interpreting YAML comments or scalar values.
+        prefix = frontmatter[0].removesuffix("\n")
+        metadata = prefix.rstrip()
+        stack.append(preamble_label)
+        buf = prefix.split("\n")
+        lines = content[frontmatter.end():].split("\n")
+        started = True
 
     def flush():
         if buf and "\n".join(buf).strip():
@@ -106,9 +118,14 @@ def split_markdown(content: str, rel: str, min_len: int = 30, max_len: int = 120
     for st, dp, bl in raw:
         heading = " > ".join(h for h in st if h)
         body = "\n".join(bl).strip()
-        if len(body) < min_len:
+        if len(body) < min_len and not (dp == 0 and metadata):
             continue
-        for piece in _split_long(body, max_len):
+        pieces = _split_long(body, max_len)
+        if dp == 0 and metadata and (len(pieces[0]) < min_len or not pieces[0].startswith(metadata)):
+            # The metadata must survive even when the preamble is too short or the YAML block would be split.
+            chunks.append(Chunk(heading=heading, text=metadata, depth=dp))
+            pieces = _split_long(body[len(metadata):].strip(), max_len)
+        for piece in pieces:
             if len(piece) >= min_len:
                 chunks.append(Chunk(heading=heading, text=piece, depth=dp))
     for i, c in enumerate(chunks):

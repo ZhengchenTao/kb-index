@@ -96,7 +96,11 @@ url = "http://127.0.0.1:47291/mcp"
 | `neighbors(path, repo?)` | 一篇文档的完整链接关系 | 链出 / 链入（每条带 `status`）、语义相近的文档 |
 | `read_doc(path, repo?)` | 读本机没有 clone 的仓里的文档 | 由 chunk 重组的正文（不是逐字原文）和该仓规则 |
 
-工具只返回定位，不返回全文；工具说明会提示助手本地有仓时直接读原文件。
+`search` 和 `grep` 用于定位相关段落。`read_doc` 返回索引分块重组的正文，上限 40,000 字符，并用 `truncated` 标记是否截断。本地有仓时读原文件。
+
+索引中的 YAML frontmatter 含 `updated` 时，`search`、`grep` 和 `read_doc` 都会返回该字段。
+`search` 对 `logs/` 目录下或 `type: log` 的文档将 RRF 融合分数乘以 0.85，
+其余 `type: fact`、`type: guide`、`type: index` 的文档乘以 1.2。
 
 ## 配置
 
@@ -137,6 +141,8 @@ idx apply-delta --db FILE DELTA.db.gz ...
 
 `idx index` 只在客户端读得到的东西真的变了（chunk、向量、规则、URL、阈值、排除规则、客户端设置）时才发布，
 否则打印 `unchanged vs published index.db, not published`。每次发布都是一个新版本、所有客户端都要拉，空跑不能产生版本。
+
+给某个源设置 `refresh_links: true` 后，下次索引会按该源当前可读路径重新解析关联，包括正文未改动的文档。
 
 从 `sources.yaml` 撤掉一个源不会删它的数据（写错名字、临时注释掉一个源都不该把库清掉）。清理之前它的 chunk 照样能搜到、
 `rule` / `url` 照样出现在每次回答里，所以每次 `idx index` 都会打印 `stale source: R is in the database but not in the config ...

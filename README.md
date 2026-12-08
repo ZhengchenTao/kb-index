@@ -109,7 +109,11 @@ database.
 | `neighbors(path, repo?)` | the full link graph of one document | links out / in (each with `status`), semantically similar documents |
 | `read_doc(path, repo?)` | reading a document from a repository that is not checked out locally | the document reassembled from chunks (not verbatim), with its rule |
 
-Tools return locations, not whole documents; agents are told to open the real file when they have it.
+`search` and `grep` locate relevant passages. `read_doc` returns text reconstructed from indexed chunks, with a 40,000-character limit and a `truncated` flag. Read the original file when the repository is available locally.
+
+`search`, `grep`, and `read_doc` include `updated` when the indexed YAML frontmatter provides it.
+`search` scales fused RRF scores by 0.85 for documents in a `logs/` directory or with `type: log`, and
+by 1.2 for other documents with `type: fact`, `type: guide`, or `type: index`.
 
 ## Configuration
 
@@ -276,6 +280,7 @@ What changes the index, and what it costs:
 |---|---|
 | `rule`, `url`, `clone_hint`, `client.*`, `.indexignore`, `threshold` | meta only: one publish of a small delta |
 | `domain` / `domains` | chunks rewritten on the next `idx rebuild --repo R`, vectors reused from the cache (free) |
+| `refresh_links: true` on a source | next index run re-resolves its document links against its readable paths, including links from unchanged files |
 | removing a source | nothing until `idx rebuild --repo R` (each `idx index` reminds you); then a delta without that repo |
 | `chunk.min` / `max` / `preamble_label`, chunker code | new chunk texts: re-embedding (paid) and large deltas |
 | `model`, `dim`, `provider`, `document_prefix` | everything re-embedded: `idx rebuild --purge-cache`, then recalibrate |

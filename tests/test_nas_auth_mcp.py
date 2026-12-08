@@ -122,7 +122,7 @@ def test_text_only_grep_preserves_results_without_loading_vectors_or_graph(built
 
     monkeypatch.setattr(search, "blob_to_vec", unexpected_load)
     monkeypatch.setattr(search.Searcher, "graph", unexpected_load)
-    monkeypatch.setattr(search.Searcher, "doc_status", unexpected_load)
+    monkeypatch.setattr(search.Searcher, "doc_metadata", unexpected_load)
     assert json.loads(_IndexReader(path, load_vectors=False).call("grep", "8081")) == expected
 
 
