@@ -1,0 +1,39 @@
+name: Deploy KB Index to NAS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: cloud
+    timeout-minutes: 80
+    steps:
+      - name: Require a manual run on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+      - name: Deploy the selected main commit
+        shell: bash
+        env:
+          NAS_USER: ${{ vars.NAS_SSH_USER }}
+          NAS_HOST: ${{ secrets.NAS_SSH_HOST }}
+          KNOWN_HOSTS: ${{ secrets.NAS_SSH_KNOWN_HOSTS }}
+          DEPLOY_KEY: ${{ secrets.NAS_DEPLOY_KEY_B64 }}
+          TARGET: ${{ vars.NAS_DEPLOY_TARGET }}
+        run: |
+          set -euo pipefail
+          [[ "$NAS_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ && "$NAS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ]]
+          [[ "$TARGET" =~ ^[a-z0-9][a-z0-9-]*$ && -n "$KNOWN_HOSTS" && -n "$DEPLOY_KEY" ]]
+          command="deploy $TARGET $GITHUB_SHA"
+          umask 077
+          known=$(mktemp)
+          trap 'rm -f "$known"; if [[ -n "${SSH_AGENT_PID:-}" ]]; then ssh-agent -k >/dev/null; fi' EXIT
+          printf '%s\n' "$KNOWN_HOSTS" > "$known"
+          eval "$(ssh-agent -s)" >/dev/null
+          printf '%s' "$DEPLOY_KEY" | base64 -d | ssh-add - >/dev/null 2>&1
+          unset DEPLOY_KEY KNOWN_HOSTS
+          ssh -n -F /dev/null -o BatchMode=yes -o ConnectTimeout=25 -o LogLevel=ERROR \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known" \
+            "$NAS_USER@$NAS_HOST" "$command"
