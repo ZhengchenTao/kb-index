@@ -52,6 +52,41 @@ def test_frontmatter_weights_both_rrf_legs_before_top_k(corpus, tmp_path, monkey
     assert {hit["path"]: hit["score"] for hit in hits} == scores
 
 
+def test_frontmatter_status_weights_archived_and_deprecated(corpus, tmp_path, monkeypatch):
+    docs = {
+        "deprecated.md": "---\nstatus: deprecated\n---\n\n",
+        "archived.md": "---\nstatus: archived\n---\n\n",
+        "active.md": "---\nstatus: active\n---\n\n",
+        "archived-fact.md": "---\ntype: fact\nstatus: archived\n---\n\n",
+        "active-fact.md": "---\ntype: fact\nstatus: active\n---\n\n",
+    }
+    body = "# Results\n\nCommon status needle for controlled ranking."
+    db = index_notes(corpus, tmp_path, {path: header + body for path, header in docs.items()})
+    with closing(sqlite3.connect(db)) as connection:
+        ids = dict(connection.execute("select path, id from chunks where repo='notes' and depth=1"))
+    searcher = Searcher(db)
+    candidates = [(ids[path], 1.0) for path in docs]
+    monkeypatch.setattr(searcher, "vector_leg", lambda *_: candidates)
+    monkeypatch.setattr(searcher, "bm25_leg", lambda *_: candidates)
+
+    hits = searcher.search("common status needle", k=5)["hits"]
+    assert [hit["path"] for hit in hits] == [
+        "active-fact.md", "archived-fact.md", "active.md", "archived.md", "deprecated.md",
+    ]
+    weights = [0.6, 0.85, 1.0, 1.2 * 0.85, 1.2]
+    scores = {path: round(2 * weight / (searcher.rrf_k + rank), 4)
+              for rank, (path, weight) in enumerate(zip(docs, weights), start=1)}
+    assert {hit["path"]: hit["score"] for hit in hits} == scores
+    statuses = {hit["path"]: hit.get("doc_status") for hit in hits}
+    assert statuses == {
+        "active-fact.md": None,
+        "archived-fact.md": "archived",
+        "active.md": None,
+        "archived.md": "archived",
+        "deprecated.md": "deprecated",
+    }
+
+
 @pytest.mark.parametrize("header,expected", [
     ("---\nupdated: 2026-12-08\n---\n", "2026-12-08"),
     ("\ufeff---\n# YAML heading-like comment\n" + "padding: " + "x" * 1400

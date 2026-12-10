@@ -50,19 +50,24 @@ _ARCHIVE_FILE = re.compile(r"(已废弃|废弃|旧版|过时|已回滚|已作废
 # a marker in the section heading: only explicit words, delimited by whitespace / punctuation / emoji or the
 # end of the heading, so that phrases which merely contain the word ("reuse retired code") do not count
 _SECTION_MARK = re.compile(
-    r"(?:^|(?<=[^一-鿿\w]))(已废弃|已作废|已退役|已下线|已停用|已回滚|旧版|旧方案|历史方案|不再使用|归档备查|deprecated|superseded|retired|obsolete)"
-    r"(?:$|(?=[^一-鿿\w]))|(已废弃|已作废|已退役|已下线|已停用)(?=[，,。）)：:]|$)")
+    r"(?:^|(?<=[^\u4e00-\u9fff\w]))(已废弃|已作废|已退役|已下线|已停用|已回滚|旧版|旧方案|历史方案|不再使用|归档备查|deprecated|superseded|retired|obsolete)"
+    r"(?:$|(?=[^\u4e00-\u9fff\w]))|(已废弃|已作废|已退役|已下线|已停用)(?=[，,。）)：:]|$)")
 _FRONTMATTER_OPEN = re.compile(r"\A\ufeff?---[ \t]*\r?\n")
 _FRONTMATTER_SCALAR = re.compile(r"""(?:"([^"]+)"|'([^']+)'|([^"'#]+?))(?:[ \t]+#.*)?""")
 _CURATED_TYPES = {"fact", "guide", "index"}
+_STATUS_WEIGHTS = {"archived": 0.85, "deprecated": 0.6}
 
 
-def _ranking_weight(path: str, doc_type: str | None) -> float:
+def _ranking_weight(path: str, doc_type: str | None, doc_status: str | None = None) -> float:
     if doc_type == "log" or "logs" in path.split("/")[:-1]:
-        return 0.85
-    if doc_type in _CURATED_TYPES:
-        return 1.2
-    return 1.0
+        weight = 0.85
+    elif doc_type in _CURATED_TYPES:
+        weight = 1.2
+    else:
+        weight = 1.0
+    if doc_status:
+        weight *= _STATUS_WEIGHTS.get(doc_status, 1.0)
+    return weight
 
 
 def workspace_root(meta: dict | None = None) -> str | None:
@@ -471,7 +476,8 @@ class Searcher:
         candidates = db.execute(
             f"select id, repo, path from chunks where id in ({','.join('?' * len(fused))})", tuple(fused))
         for cid, repo, path in candidates:
-            fused[cid] *= _ranking_weight(path, metadata.get((repo, path), {}).get("type"))
+            doc_meta = metadata.get((repo, path), {})
+            fused[cid] *= _ranking_weight(path, doc_meta.get("type"), doc_meta.get("status"))
         top = sorted(fused.items(), key=lambda x: -x[1])[:k]
         hits: list[Hit] = []
         seen_paths: set[tuple[str, str]] = set()
