@@ -492,7 +492,15 @@ class App:
             except TimeoutError:
                 await Response(status_code=408)(scope, receive, send)
                 return
+            # Feed the buffered request exactly once. A listener waiting for a
+            # disconnect must yield to the transport rather than spin on the body.
+            consumed = False
+
             async def replay():
+                nonlocal consumed
+                if consumed:
+                    return await receive()
+                consumed = True
                 return {"type": "http.request", "body": bytes(body), "more_body": False}
 
             # Buffer the complete serialized MCP response, including SDK-added metadata and escaping.

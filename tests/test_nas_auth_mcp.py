@@ -256,6 +256,32 @@ def test_large_metadata_cannot_escape_complete_http_response(built, auth):
     assert response.json().get("error") or response.json()["result"].get("isError")
 
 
+def test_incoming_body_is_consumed_once_and_disconnect_propagates(auth):
+    """ASGI disconnect listeners must not see an endless stream of request bodies."""
+    seen = []
+    class Receiver:
+        def streamable_http_app(self, **kwargs):
+            async def handler(scope, receive, send):
+                seen.append(await receive())
+                seen.append(await receive())
+            return handler
+
+    async def simulate():
+        cfg, verify, token, _ = auth
+        app = App(cfg, Receiver(), verify)
+        events = iter([{"type":"http.request", "body":b"a", "more_body":True},
+                       {"type":"http.request", "body":b"b"}, {"type":"http.disconnect"}])
+        async def receive():
+            return next(events)
+        async def send(message):
+            raise AssertionError("unexpected send")
+        await app({"type":"http", "path":"/mcp", "method":"POST",
+                   "headers":[(b"authorization", ("Bearer " + token()).encode())]}, receive, send)
+    asyncio.run(simulate())
+    assert seen == [{"type":"http.request", "body":b"ab", "more_body":False},
+                    {"type":"http.disconnect"}]
+
+
 def test_http_response_guard_limits_all_serialized_fields(auth):
     from kbindex.nas_auth_mcp import MAX_HTTP_RESPONSE
     class FakeServer:
